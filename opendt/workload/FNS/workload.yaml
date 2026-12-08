@@ -1,0 +1,5 @@
+name: FNS
+description: >
+  The FNS image-batch cluster (Continuum codex/fns-2026-10-08): six workers with five cores and
+  four one-CPU Job slots each (C-1 rule). Its workload arrives live from the sampler; there is no
+  recorded trace here. topology.json is the starting topology with all six workers accepting.

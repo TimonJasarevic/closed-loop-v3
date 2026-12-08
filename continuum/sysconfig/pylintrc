@@ -1,0 +1,37 @@
+# See 
+# - https://pylint.pycqa.org/en/latest/user_guide/configuration/all-options.html
+
+[MASTER]
+jobs=0
+fail-under=10
+
+# consider-using-f-string:   We are not using f strings
+# trailing-whitespace:       These are handled by black. 
+#                            The remaining errors are from multi-line string, where pylint incorrectly errors.
+# fixme:                     Don't crash when a TODO message is found.
+# relative-beyond-top-level: Continuum's package importing is a bit messy. Ignore this.
+# global-statement:          Sometimes you need to use the GLOBAL keyword in a function.
+# no-name-in-module:         Pylint doesn't understand relative pathing, so disable this error.
+disable=consider-using-f-string,trailing-whitespace,fixme,relative-beyond-top-level,global-statement,no-name-in-module,unnecessary-lambda-assignment,anomalous-backslash-in-string,broad-except
+init-hook='import sys; sys.path.append(".")'
+
+[BASIC]
+good-names=C_w,Q_w,C_e,Q_e,T_proc,T_pre,
+good-names-rgxs=^[_a-zA-Z][_a-zA-Z0-9]?$
+
+[FORMAT]
+max-line-length=100
+max-module-line=1500
+
+[LOGGING]
+logging-modules=logging
+
+[DESIGN]
+max-locals=30
+max-args=10
+max-branches=50
+max-statements=120
+max-attributes=25
+
+[REFACTORING]
+max-nested-blocks=9

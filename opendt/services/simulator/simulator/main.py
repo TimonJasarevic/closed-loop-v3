@@ -1,0 +1,271 @@
+"""The simulator: runs OpenDC on the replayed workload, one window of operation at a time."""
+
+import copy
+import json
+import logging
+import os
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from kafka import TopicPartition
+from odt_common import ResultCache, TaskAccumulator, load_config_from_env
+from odt_common.config import SCHEDULER, DynamicConfigEvent
+from odt_common.models import Task, Topology, TopologySnapshot
+from odt_common.odc_runner import OpenDCRunner
+from odt_common.utils import get_kafka_bootstrap_servers, get_kafka_consumer
+
+from simulator.result_processor import SimulationResultProcessor
+
+logging.basicConfig(
+    level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+)
+logger = logging.getLogger(__name__)
+
+
+class SimulationService:
+    """Core simulation service that processes workload and runs OpenDC simulations.
+
+    The service:
+    1. Listens to dc.workload (tasks) and dc.topology (topology snapshots)
+    2. Accumulates tasks chronologically
+    3. Triggers simulations at specified frequency (simulated time)
+    4. Caches results based on topology hash + task count
+    """
+
+    def __init__(
+        self,
+        workload_topic: str,
+        topology_topic: str,
+        sim_topology_topic: str,
+        system_topic: str,
+        simulation_frequency_minutes: int,
+        run_output_dir: str,
+        run_id: str,
+        consumer_group: str = "simulators",
+    ):
+        """Initialize the simulation service."""
+        self.consumer_group = consumer_group
+        self.workload_topic = workload_topic
+        self.topology_topic = topology_topic
+        self.sim_topology_topic = sim_topology_topic
+        self.system_topic = system_topic
+        self.simulation_frequency = timedelta(minutes=simulation_frequency_minutes)
+        self.run_id = run_id
+
+        self.output_base_dir = Path(run_output_dir) / run_id / "simulator"
+        self.output_base_dir.mkdir(parents=True, exist_ok=True)
+
+        logger.info(f"Simulator output directory: {self.output_base_dir}")
+
+        self.result_processor = SimulationResultProcessor(self.output_base_dir)
+        logger.info("Initialized result processor")
+
+        self.consumer = get_kafka_consumer(topics=[workload_topic], group_id=consumer_group)
+        # the topology and the changes from the control panel (the simulated topology, the
+        # scheduler) apart, all of them from the start, read before each window: behind the workload
+        # of a fast replay, which runs far ahead of the simulator, a change waited minutes; and a
+        # restarted simulator finds the topology again, which dc-mock sends once
+        self.changes = get_kafka_consumer(
+            topics=[],
+            group_id=None,
+            enable_auto_commit=False,
+        )
+        self.changes.assign(
+            [
+                TopicPartition(topic, partition)
+                for topic in (topology_topic, sim_topology_topic, system_topic)
+                for partition in self.changes.partitions_for_topic(topic)
+            ]
+        )
+
+        self.task_accumulator = TaskAccumulator()
+
+        self.opendc_runner = OpenDCRunner()
+
+        # Topology state
+        self.real_topology: Topology | None = None
+        self.simulated_topology: Topology | None = None
+        self.scheduler: str | None = None  # OpenDC's default until the control panel picks one
+
+        self.run_number = 0
+
+        self.result_cache = ResultCache()
+
+        logger.info(f"Initialized SimulationService with run ID: {run_id}")
+        logger.info(f"Consumer group: {consumer_group}")
+        logger.info(
+            f"Subscribed: {workload_topic}; from the start: {topology_topic}, {sim_topology_topic}, {system_topic}"
+        )
+        logger.info(
+            f"Simulation frequency: {simulation_frequency_minutes} minutes (simulated time)"
+        )
+
+    def _run_simulation(self) -> None:
+        """One window of operation: OpenDC on the tasks so far, up to the window's end, or the run of
+        the window before if nothing changed since; then the window's power to agg_results.parquet."""
+        tasks = self.task_accumulator.get_all_tasks()
+        if self.simulated_topology is None or not tasks:
+            return
+        end = self.task_accumulator.get_next_simulation_time(self.simulation_frequency)
+        topology = self.simulated_topology
+        self.run_number += 1
+        run_dir = self.output_base_dir / "opendc" / f"run_{self.run_number}"
+        cached = self.result_cache.can_reuse(topology, self.scheduler, len(tasks), end)
+        if cached:
+            self._reuse(self.result_cache.last_run_dir, run_dir, end)
+        else:
+            ok, _ = self.opendc_runner.run_simulation(
+                tasks=tasks,
+                topology=topology,
+                run_dir=run_dir,
+                run_number=self.run_number,
+                simulated_time=end,
+                timeout_seconds=120,
+                scheduler=self.scheduler,
+                # what the API reads: the cluster up to now, and the jobs' finish times
+                exports=("powerSource", "host", "service"),
+                future=True,
+            )
+            if not ok:
+                logger.error(f"Simulation {self.run_number} failed")
+                return
+            self.result_cache.update(topology, self.scheduler, len(tasks), end, run_dir)
+        logger.info(
+            f"Window {self.run_number}, up to {end.isoformat()}: {len(tasks)} tasks"
+            + (", the run before reused" if cached else "")
+        )
+        try:
+            self.result_processor.process_simulation_results(
+                self.run_number, run_dir / "output", end, cached
+            )
+        except Exception as e:
+            logger.error(f"Failed to process simulation results: {e}", exc_info=True)
+        self.task_accumulator.last_simulation_time = end
+
+    def _reuse(self, cached: Path, run_dir: Path, end: datetime) -> None:
+        """The run of the window before, copied for this window; its metadata.json, with this
+        window's time, written last, as a run with metadata.json counts as complete."""
+        self.result_cache.copy_to_new_run(cached, run_dir)
+        metadata = json.loads((cached / "metadata.json").read_text())
+        metadata["simulated_time"] = end.replace(microsecond=0).isoformat()
+        metadata["wall_clock_time"] = (
+            datetime.now(UTC).replace(microsecond=0, tzinfo=None).isoformat()
+        )
+        metadata["cached"] = True
+        (run_dir / "metadata.json").write_text(json.dumps(metadata, indent=2))
+
+    def _process_workload_message(self, message_data: dict[str, Any]) -> None:
+        """A task joins the accumulated ones; a heartbeat may start a window of operation."""
+        message_type = message_data.get("message_type")
+        if message_type == "task":
+            task = Task(**message_data["task"])
+            logger.debug(f"Received task {task.id} at {task.submission_time}")
+            self.task_accumulator.add_task(task)
+        elif message_type == "heartbeat":
+            heartbeat_time = datetime.fromisoformat(message_data["timestamp"])
+            if self.task_accumulator.should_simulate(heartbeat_time, self.simulation_frequency):
+                for records in self.changes.poll(timeout_ms=100).values():
+                    for message in records:
+                        self.process_message(message)
+                self._run_simulation()
+        else:
+            logger.warning(f"Unknown message_type: {message_type}")
+
+    def _process_topology_message(self, message_data: dict[str, Any]) -> None:
+        """The real topology; the simulated one starts as a copy of it."""
+        self.real_topology = TopologySnapshot(**message_data).topology
+        if self.simulated_topology is None:
+            self.simulated_topology = copy.deepcopy(self.real_topology)
+            logger.info("Initialized simulated topology from real topology")
+
+    def _process_topology_update_message(self, message_data: dict[str, Any]) -> None:
+        """A new simulated topology (a Topology, not a TopologySnapshot)."""
+        self.simulated_topology = Topology(**message_data)
+        logger.info(f"Simulated topology: {self.simulated_topology.total_host_count()} hosts")
+
+    def _process_config_event(self, message_data: dict[str, Any]) -> None:
+        """Follow a scheduler change; the other runtime settings are not the simulator's."""
+        event = DynamicConfigEvent(**message_data)
+        if event.setting_key == SCHEDULER and event.new_value != self.scheduler:
+            self.scheduler = event.new_value
+            logger.info(f"Scheduler: {self.scheduler}")
+
+    def process_message(self, message):
+        """Process a single Kafka message."""
+        topic = message.topic
+        value = message.value
+
+        try:
+            if topic == self.workload_topic:
+                self._process_workload_message(value)
+            elif topic == self.topology_topic:
+                self._process_topology_message(value)
+            elif topic == self.sim_topology_topic:
+                self._process_topology_update_message(value)
+            else:  # the system topic, the last one the consumer follows
+                self._process_config_event(value)
+        except Exception as e:
+            logger.error(f"Error processing message from {topic}: {e}", exc_info=True)
+
+    def run(self):
+        """Run the simulation service (main event loop)."""
+        logger.info("Starting Simulation Service")
+        logger.info("Waiting for messages...")
+
+        try:
+            for message in self.consumer:
+                self.process_message(message)
+
+        except KeyboardInterrupt:
+            logger.info("Received interrupt signal, shutting down...")
+        finally:
+            logger.info("Closing Kafka connections...")
+            self.consumer.close()
+            self.changes.close()
+            logger.info("Simulation service stopped")
+
+
+def main():
+    config = load_config_from_env()
+    logger.info(f"Loaded configuration for workload: {config.workload}")
+    workload_topic = config.kafka.topics["workload"].name
+    topology_topic = config.kafka.topics["topology"].name
+    sim_topology_topic = config.kafka.topics["sim_topology"].name
+    system_topic = config.kafka.topics["system"].name
+
+    simulation_frequency_minutes = config.services.simulator.simulation_frequency_minutes
+    run_output_dir = Path(os.getenv("DATA_DIR", "/app/data"))
+
+    logger.info(f"Kafka bootstrap servers: {get_kafka_bootstrap_servers()}")
+    logger.info(f"Workload topic: {workload_topic}")
+    logger.info(f"Topology topic: {topology_topic}")
+    logger.info(f"Simulated topology topic: {sim_topology_topic}")
+    logger.info(f"Simulation frequency: {simulation_frequency_minutes} minutes")
+    logger.info(f"Data directory: {run_output_dir}")
+
+    run_id = os.getenv("RUN_ID")
+    if not run_id:
+        logger.error("RUN_ID environment variable not set")
+        raise ValueError("RUN_ID environment variable is required")
+
+    logger.info(f"Run ID: {run_id}")
+
+    consumer_group = os.getenv("CONSUMER_GROUP", "simulators")
+
+    # kafka-init has made the topics, so Kafka is up (docker-compose starts this service after it)
+    service = SimulationService(
+        workload_topic=workload_topic,
+        topology_topic=topology_topic,
+        sim_topology_topic=sim_topology_topic,
+        system_topic=system_topic,
+        simulation_frequency_minutes=simulation_frequency_minutes,
+        run_output_dir=str(run_output_dir),
+        run_id=run_id,
+        consumer_group=consumer_group,
+    )
+    service.run()
+
+
+if __name__ == "__main__":
+    main()

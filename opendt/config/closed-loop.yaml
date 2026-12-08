@@ -1,0 +1,41 @@
+# Closed-loop OpenDT on the FNS cluster (CLAUDE.md, section 8). Every parameter lives here.
+
+global:
+  speed_factor: 1  # real time: the sampler follows the live cluster
+  calibration_enabled: false  # the FNS cluster has no power meters
+
+services:
+  dc-mock:
+    workload: "FNS"  # required by the config model; dc-mock does not run in the closed loop
+    heartbeat_frequency_minutes: 1
+
+  simulator:
+    simulation_frequency_minutes: 5
+
+closed_loop:
+  policy: twin  # twin | threshold | static
+  actuator_mode: manual  # manual (demo) | auto (experiments) | dry-run (prints only)
+  seed: 42
+  slots_per_worker: 4  # FNS C-1 rule
+  slo_p95_busy: 0.80  # keep 20% of slots free
+  deadline_s: 120  # measured only
+  decision_period_s: 90
+  horizon_s: 600
+  window_s: 300
+  warmup_s: 600
+  state_period_s: 5
+  heartbeat_lag_s: 120
+  freshness_s: 120
+  boot_delay_s: 120
+  min_workers: 1
+  max_workers: 6
+  starting_workers: {twin: 4, threshold: 4, static: 5}
+  candidate_deltas: [-1, 0, 1]  # twin: worker changes simulated; +-2 allowed, applied one step at a time
+  selection_objective: fewest_workers_within_slo  # or min_energy_within_slo (estimated energy)
+  threshold:  # Lorido-Botran rule form (Autoscaling_approaches)
+    up_busy_fraction: 0.80
+    up_for_s: 60
+    down_busy_fraction: 0.40
+    down_for_s: 180
+    cooldown_s: 180
+    check_period_s: 10

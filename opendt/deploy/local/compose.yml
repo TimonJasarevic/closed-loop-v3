@@ -1,0 +1,15 @@
+# Added after docker-compose.yml and docker-compose.closed-loop.yml for the local kind cluster
+# (deploy/local/up.sh): the services that talk to Kubernetes also join kind's Docker network, where
+# secrets/kubeconfig (written with --internal) points at fns-local-control-plane:6443.
+
+services:
+  sampler:
+    networks: [opendt-network, kind]
+  decision:
+    networks: [opendt-network, kind]
+  actuator:
+    networks: [opendt-network, kind]
+
+networks:
+  kind:
+    external: true

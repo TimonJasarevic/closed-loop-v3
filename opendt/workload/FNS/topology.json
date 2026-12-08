@@ -1,0 +1,27 @@
+{
+  "clusters": [
+    {
+      "name": "fns",
+      "hosts": [
+        {
+          "name": "fns-worker",
+          "count": 6,
+          "cpu": {
+            "coreCount": 4,
+            "coreSpeed": 2100.0
+          },
+          "memory": {
+            "memorySize": 8589934592
+          },
+          "cpuPowerModel": {
+            "power": 174.0,
+            "idlePower": 25.0,
+            "maxPower": 174.0,
+            "modelType": "mse",
+            "calibrationFactor": 0.5
+          }
+        }
+      ]
+    }
+  ]
+}

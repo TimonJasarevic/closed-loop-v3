@@ -1,0 +1,76 @@
+# The closed loop on the FNS cluster, added to docker-compose.yml (make up-closed-loop).
+# dc-mock and the calibrator do not run: the sampler and the actuator are the physical orchestrator.
+# The kubeconfig is read from ./secrets/kubeconfig (gitignored), never from the image.
+
+x-closed-loop: &closed-loop
+  environment: &env
+    KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    CONFIG_FILE: /app/config.yaml
+    PYTHONUNBUFFERED: 1
+    RUN_ID: ${RUN_ID}
+    DATA_DIR: /app/data
+  depends_on:
+    kafka-init:
+      condition: service_completed_successfully
+  networks:
+    - opendt-network
+
+services:
+  sampler:
+    <<: *closed-loop
+    build:
+      context: .
+      dockerfile: services/sampler/Dockerfile
+    container_name: ${COMPOSE_PROJECT_NAME:-opendt}-sampler
+    volumes:
+      - ./services/sampler:/app/services/sampler
+      - ./libs/common:/app/libs/common
+      - ${CONFIG_PATH:-./config/closed-loop.yaml}:/app/config.yaml:ro
+      - ./secrets:/app/secrets:ro
+      - ${RECORDING_PATH:-./recordings/none}:/app/recording:ro  # replay mode only
+
+  decision:
+    <<: *closed-loop
+    build:
+      context: .
+      dockerfile: services/decision/Dockerfile
+    container_name: ${COMPOSE_PROJECT_NAME:-opendt}-decision
+    volumes:
+      - ./services/decision:/app/services/decision
+      - ./libs/common:/app/libs/common
+      - ./opendc:/app/opendc:ro
+      - ${CONFIG_PATH:-./config/closed-loop.yaml}:/app/config.yaml:ro
+      - ./secrets:/app/secrets:ro
+      - ./data:/app/data
+
+  actuator:
+    <<: *closed-loop
+    build:
+      context: .
+      dockerfile: services/actuator/Dockerfile
+    container_name: ${COMPOSE_PROJECT_NAME:-opendt}-actuator
+    stdin_open: true  # manual mode: docker attach opendt-actuator to answer y/n
+    tty: true
+    volumes:
+      - ./services/actuator:/app/services/actuator
+      - ./libs/common:/app/libs/common
+      - ${CONFIG_PATH:-./config/closed-loop.yaml}:/app/config.yaml:ro
+      - ./secrets:/app/secrets:ro
+
+  recorder:
+    <<: *closed-loop
+    build:
+      context: .
+      dockerfile: services/recorder/Dockerfile
+    container_name: ${COMPOSE_PROJECT_NAME:-opendt}-recorder
+    environment:
+      <<: *env
+      RUNS_DIR: /app/runs
+      SCENARIO: ${SCENARIO:-unspecified}
+      GIT_COMMIT: ${GIT_COMMIT:-}
+      SYSTEM: ${SYSTEM:-}  # what the run steered, e.g. "local kind cluster" (figure titles)
+    volumes:
+      - ./services/recorder:/app/services/recorder
+      - ./libs/common:/app/libs/common
+      - ${CONFIG_PATH:-./config/closed-loop.yaml}:/app/config.yaml:ro
+      - ./runs:/app/runs

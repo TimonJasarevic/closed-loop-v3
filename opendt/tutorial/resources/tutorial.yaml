@@ -1,0 +1,186 @@
+# The steps of the twin's Tutorial screen, per use case, numbered 1, 2, 3 on the screen, each alike: what to change on
+# the twin (`do`), the question about what follows (`ask`, on one line; `formula`, HTML, under it), its hint, its
+# choices A-D (`answer`: the right one), its solution, and the plots to look at, by their names in
+# services/grafana/dashboards/plots.py, or steps.py for those of fixed data (the first_day_*.csv of make_first_day.py).
+# `question` is the notebooks' question the step comes from (questions.yaml), whose solution it takes unless it has its
+# own; hint and solution stay folded until asked for. `set`: the change of `do` for the twin's API; a step starts the
+# twin as the steps before it left it, then as its own `start` says, and opening a step sets that. After a change,
+# run services/grafana/dashboards/build.py.
+
+Dynamic autoscaling:
+  - question: "1.1"
+    ask: With 10% as the community-accepted error rate, is OpenDT accurate enough? When is it worst?
+    hint: See the MAPE per hour, in the plots, against the community-accepted threshold.
+    choices:
+      - Yes, OpenDT's MAPE is about 1%, the same in every hour
+      - Yes, OpenDT's MAPE is about 6%, worst in the first 6 hours
+      - No, OpenDT's MAPE is about 15%, worst in the evening
+      - No, OpenDT's MAPE is over 10% in every hour
+    answer: B
+    solution: >-
+      Yes, about 6% over the day, within the community-accepted error rate, and worst in the first 6 hours: OpenDT
+      under-estimates the ground truth in almost every minute, more in the first 6 hours (MAPE 10.4% in notebook 1)
+      than after (MAPE 4.6%). The OpenDT paper identifies the same underestimation trend.
+    plots: [first-day-power, first-day-mape]
+  - question: "1.2"
+    do: Datacenter, Hosts 2,770 (10x), then Apply
+    set: {hosts: 2770}
+    ask: "Estimate: SURF draws about 22 kW with 277 hosts; how much with 2,770 hosts (10x)? (it may take up to 1 minute to reflect the change on the dashboard)"
+    hint: The jobs stay the same; what does a host draw while it runs no job?
+    choices:
+      - About 22 kW, the same
+      - About 84 kW, ~4x
+      - About 220 kW, ~10x
+      - About 350 kW, ~16x
+    answer: B
+    solution: >-
+      About 84 kW, 4x; the next step asks why.
+    plots: [power, hosts]
+  - question: "1.3"
+    do: 6 h (top left), to see the hosts in use up close
+    ask: 10x infrastructure, same workload, but only 4x more power! Why is that?
+    hint: See Hosts available vs. in use; how many of the 2,770 hosts run a job?
+    choices:
+      - Each extra host runs jobs too!
+      - Idle hosts draw nothing
+      - The extra hosts are idle, but still draw power
+      - The jobs spread over more hosts and end sooner
+    answer: C
+    solution: >-
+      The jobs are identical, so the ~2,500 extra hosts sit idle; however, they still draw electricity: at 25 W per
+      host, 2,493 x 25 W = 62 kW, just for staying idle.
+    plots: [power, hosts]
+  - question: "1.4"
+    start: {hosts: 277}
+    do: Datacenter, Hosts 138 (half), then Apply; Interval hour (top left), to see the energy per hour
+    set: {hosts: 138}
+    ask: Let's downscale to 138 hosts (half). How much power do we save compared to 277 hosts?
+    hint: An idle host draws 25 W.
+    choices:
+      - About 50%
+      - Under 20%
+      - None
+      - Over 80%
+    answer: B
+    solution: >-
+      Under 20% (16% over the day in notebook 1): switching off 139 hosts saves 139 x 25 W, about 3.5 kW.
+    plots: [power, energy, idle-power]
+  - question: "1.4"
+    do: Datacenter, Hosts 69 (a quarter), then Apply
+    set: {hosts: 69}
+    ask: Now 69 hosts (a quarter). How does downscaling affect the jobs?
+    hint: Even at its quietest, how many jobs does SURF run at once?
+    choices:
+      - Jobs run as before
+      - Many jobs wait for a free host
+      - Jobs run faster
+      - Jobs fail
+    answer: B
+    solution: >-
+      Many jobs wait: SURF runs more than 69 jobs at once in 96% of the week (at least 99 on the first day).
+    plots: [jobs, queue, completion, hosts]
+
+Simulation calibration:
+  - question: "2.1"
+    start: {hosts: 277, calibration: true}
+    ask: OpenDT under-estimates the ground truth; does the self-calibrator move r up or down?
+    formula: <var>P</var>(<var>u</var>) = <var>P</var><sub>idle</sub> + (<var>P</var><sub>max</sub> − <var>P</var><sub>idle</sub>)(2<var>u</var> − <var>u</var><sup><var>r</var></sup>), with <var>u</var> the CPU utilization and <var>r</var> the calibration parameter
+    hint: See Calibration parameter r; at the same CPU utilization, what does a higher r do to P(u)?
+    choices:
+      - Up
+      - Down
+      - r stays at 4
+      - r drops to 0
+    answer: A
+    plots: [r, power, error]
+  - question: "2.4"
+    ask: After an hour of calibration, how does the MAPE compare with the MAPE without calibration?
+    hint: Compare the MAPE per hour with and without calibration, from the first change of r on.
+    choices:
+      - Lower
+      - Higher
+      - The same
+      - Zero
+    answer: A
+    solution: >-
+      Lower: on the first day, from the first change of r on, the self-calibrator has a MAPE of 2.4%, vs. 5.7% with
+      r = 4, and is lower in every hour. Calibration alleviates underestimation bias, reducing the frequency of
+      underestimated predictions.
+    plots: [first-day-calibration, first-day-r]
+  - question: "2.6"
+    do: Self-calibrator, Range of r 3 to 12 and Values of r 10, then Apply
+    set: {calibration_max: 12, calibration_points: 10}
+    ask: With r up to 12, does the self-calibrator jump to 12 immediately, and why (not)?
+    formula: <var>P</var>(<var>u</var>) = <var>P</var><sub>idle</sub> + (<var>P</var><sub>max</sub> − <var>P</var><sub>idle</sub>)(2<var>u</var> − <var>u</var><sup><var>r</var></sup>), with <var>u</var> the CPU utilization and <var>r</var> the calibration parameter
+    hint: >-
+      At every window, the self-calibrator picks the r with the lowest MAPE over the last hour; see Power draw MAPE per
+      hour.
+    choices:
+      - Yes, immediately, as 12 is the new edge
+      - No, only when the last hour needs r above 9
+      - No, r goes down to 3, the other edge
+      - No, calibration stops
+    answer: B
+    solution: >-
+      No, only when the last hour needs r above 9; while an r of 3 to 9 fits, the self-calibrator keeps it. Over the
+      week, r = 12 wins in 69 of 168 hours, mostly in the last 3 days, when OpenDT under-estimates even with r = 9.
+    plots: [r, mape]
+  - question: "3.6"
+    do: Decisions On, then see the Decisions panel
+    ask: Which changes did the twin make by itself, without a human-in-the-loop?
+    hint: See the By column of the Decisions panel.
+    choices:
+      - None
+      - The hosts
+      - Only r, through the self-calibrator
+      - The CO₂ zone
+    answer: C
+    solution: >-
+      Only r: the self-calibrator changes it at every window; the hosts, the CO₂ zone, and the scheduler change only
+      from the boxes on top, as major decisions stay with the human-in-the-loop.
+    plots: [r, co2]
+
+CO₂-aware workload migration:
+  - question: "3.2"
+    do: Grid, CO₂ zone PL, then Apply
+    set: {carbon_zone: PL}
+    ask: "We want to move SURF's workload on identical ICT infrastructure, from NL to PL, but with differing power grid. What metric changes?"
+    hint: See Power draw and CO₂ emissions vs. carbon intensity, before and after the change.
+    choices:
+      - Energy
+      - CO₂ emissions
+      - Both
+      - Neither
+    answer: B
+    solution: >-
+      The CO₂ emissions only: the same energy on every grid, since the workload and the hosts are the same; the CO₂ emissions
+      change with the carbon intensity of the grid.
+    plots: [co2, power]
+  - question: "3.1"
+    do: Grid, CO₂ zone RO, then Apply
+    set: {carbon_zone: RO}
+    ask: Moving from PL to RO, how much do the CO₂ emissions per hour change?
+    hint: Compare the carbon intensity of the two grids, in Carbon intensity.
+    choices:
+      - About 60% more in RO than in PL
+      - About the same in RO as in PL
+      - About 60% less in RO than in PL
+      - About 90% less in RO than in PL
+    answer: C
+    solution: >-
+      About 60% less in RO than in PL: RO has the lowest carbon intensity of the four grids during the SURF week (343 gCO₂/kWh on
+      average), PL the highest (868); over the week, 1,172 kg of CO₂ in RO vs. 2,959 kg in PL.
+    plots: [intensity, co2]
+  - question: "3.1"
+    ask: For the same kWh, the grid of PL emits about 2.5x more CO₂ than the grid of RO; why?
+    hint: The carbon intensity of a grid changes with how the grid produces its electricity.
+    choices:
+      - PL's grid relies more on brown sources than RO
+      - PL's hosts draw more power than in RO
+      - The datacenter in PL runs more jobs than RO
+      - PL's grid relies more on green sources than RO
+    answer: A
+    solution: >-
+      Brown sources: in 2022, PL produced about 70% of its electricity from coal, while RO produced about 45% from hydropower
+      and nuclear power.
+    plots: [intensity, co2]

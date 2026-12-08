@@ -1,0 +1,4 @@
+{"schema": 1, "time": "2026-12-01T10:15:00Z",
+ "workers": [{"name": "cloud1", "accepting": true, "slots": 4, "busy": 3, "cpu_util": 0.71}],
+ "queued_jobs": [{"id": 912, "created": "2026-12-01T10:14:41Z"}],
+ "running_jobs": [{"id": 881, "worker": "cloud1", "elapsed_s": 12.0}]}

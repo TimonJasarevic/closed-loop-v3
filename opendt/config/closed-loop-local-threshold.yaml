@@ -1,0 +1,45 @@
+# Threshold policy on the local kind cluster (deploy/local/up.sh): 3 workers x 2 slots.
+# As closed-loop-local-auto.yaml with policy: threshold.
+# Run: CONFIG=./config/closed-loop-local-threshold.yaml bash deploy/local/stack.sh up threshold-local
+
+global:
+  speed_factor: 1
+  calibration_enabled: false
+
+services:
+  dc-mock:
+    workload: "FNS"
+    heartbeat_frequency_minutes: 1
+
+  simulator:
+    simulation_frequency_minutes: 5
+
+closed_loop:
+  policy: threshold
+  actuator_mode: auto
+  seed: 42
+  slots_per_worker: 2  # local: SLOTS in deploy/local/up.sh
+  slo_p95_busy: 0.80
+  deadline_s: 120
+  decision_period_s: 90
+  horizon_s: 600
+  window_s: 300
+  warmup_s: 600
+  state_period_s: 5
+  heartbeat_lag_s: 120
+  freshness_s: 120
+  boot_delay_s: 120
+  min_workers: 1
+  max_workers: 3  # local: WORKERS in deploy/local/up.sh
+  starting_workers: {twin: 2, threshold: 2, static: 3}  # local
+  candidate_deltas: [-1, 0, 1]
+  selection_objective: fewest_workers_within_slo
+  threshold:  # Lorido-Botran rule form (Autoscaling_approaches)
+    up_busy_fraction: 0.80
+    up_for_s: 60
+    down_busy_fraction: 0.40
+    down_for_s: 180
+    cooldown_s: 180
+    check_period_s: 10
+  sampler:
+    mode: live

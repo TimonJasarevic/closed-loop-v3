@@ -1,0 +1,8 @@
+{"schema": 1, "id": "rec-0042", "time": "2026-12-01T10:15:00Z",
+ "state_time": "2026-12-01T10:14:58Z", "policy": "twin",
+ "action": "scale_out", "from_workers": 4, "to_workers": 5,
+ "predicted_p95_busy": {"keep": 0.94, "add": 0.75, "remove": 1.0},
+ "state_checked": true,
+ "state_check": {"age_s": 2.0, "twin": {"workers": 4, "running": 13, "queued": 2},
+                 "actual": {"workers": 4, "running": 13, "queued": 2}, "passed": true},
+ "reason": "Adding a worker (4 to 5): 94% of slots predicted busy with 4 workers, 75% with 5 (limit 80%)."}

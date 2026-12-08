@@ -36,3 +36,5 @@ Written from scratch, recorded for traceability: `models/control.py` (its job-id
 | matplotlib | as in OpenDT's root `pyproject.toml` | Matplotlib (PSF-based) | `scripts/analyze_runs.py` |
 | kind | v0.33.0 | Apache-2.0 | Local development cluster (`deploy/local/`), a tool on the developer's machine, not a code dependency |
 | metrics-server | v0.7.2 | Apache-2.0 | Installed on the local cluster by `deploy/local/up.sh`, as FNS's prepare does |
+
+| NumPy | >=1.24, pinned by `constraints.txt` | [BSD-3-Clause](https://numpy.org/doc/stable/license.html) | Direct dependency of odt-common for FFT and least-squares arrival fitting; already an indirect root dependency |

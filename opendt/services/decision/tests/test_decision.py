@@ -226,3 +226,81 @@ def test_waits_for_the_action_in_flight():
                             "approved": False, "requested_at": at(70).isoformat(),
                             "confirmed": False}, at(200))  # fmt: skip
     assert d.pending is None
+
+
+def test_periodic_history_reaches_real_whatif_task_builder(tmp_path):
+    """An in-process OpenDC stub receives identical tasks for each candidate; no Java/cluster."""
+    import json
+    import math
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from odt_common.config import ForecastConfig
+
+    class Runner:
+        def __init__(self):
+            self.submissions = []
+
+        def run_simulation(self, tasks, topology, run_dir, number, t0, **kwargs):
+            self.submissions.append([t.submission_time for t in tasks])
+            run_dir.mkdir(parents=True, exist_ok=True)
+            starts = [(t.submission_time - t0).total_seconds() * 1000 for t in tasks]
+            pq.write_table(
+                pa.table(
+                    {
+                        "task_id": [t.id for t in tasks],
+                        "schedule_time": starts,
+                        "finish_time": [s + 1000 for s in starts],
+                    }
+                ),
+                run_dir / "task.parquet",
+            )
+            return True, run_dir
+
+    cfg = ClosedLoopConfig(
+        warmup_s=1800,
+        horizon_s=60,
+        window_s=100,
+        forecast=ForecastConfig(method="periodic", bin_s=5),
+    )
+    runner = Runner()
+    d = Decision(
+        cfg,
+        FakeCluster(StateCounts(workers=4, running=0, queued=0)),
+        runner,
+        tmp_path,
+        realtime=False,
+    )
+    d.on_message("state", state_msg(0, running=0), at(0))
+    job_id = 0
+    for s in range(1800):
+        # Deterministic independent periodic test fixture; no generator imports.
+        for _ in range(round(2 + 2 * math.cos(2 * math.pi * s / 120))):
+            job_id += 1
+            d.on_message(
+                "events",
+                {"time": at(s).isoformat(), "event": "job_created", "job_id": job_id},
+                at(s),
+            )
+    rec = recs(d.on_message("state", state_msg(1800, running=0), at(1800)))[0]
+    assert rec.predicted_p95_busy
+    diagnostic = json.loads((tmp_path / "decision-0002" / "forecast.json").read_text())
+    assert diagnostic["method"] == "periodic"
+    assert abs(diagnostic["model"]["period_s"] - 120) < 3
+    assert len(runner.submissions) == 3
+    assert runner.submissions[0] == runner.submissions[1] == runner.submissions[2]
+    assert all(at(1800) <= t < at(1860) for t in runner.submissions[0])
+
+
+def test_out_of_order_history_pruned_at_snapshot(tmp_path):
+    """Future and late event timestamps cannot evict useful history."""
+    d = loop()
+    d.work_dir = tmp_path
+    d.on_message("state", state_msg(0), at(0))
+    for i, second in enumerate([99, 100000, 1, 200]):
+        d.on_message(
+            "events", {"time": at(second).isoformat(), "event": "job_created", "job_id": i}, at(200)
+        )
+    d.on_message("state", state_msg(400), at(400))
+    assert at(200) in d.created
+    assert at(1) not in d.created

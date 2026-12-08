@@ -26,7 +26,7 @@ import json
 import math
 import statistics
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 CHOSEN = {"hold": "keep", "scale_out": "add", "scale_in": "remove"}
@@ -50,6 +50,58 @@ def read(run: Path, name: str) -> list[dict]:
     if not path.exists():
         return []
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def forecast_metrics(run: Path, created: dict, end: datetime | None) -> tuple[dict, list]:
+    """Score expected counts against later recorded arrivals; never feeds back into fitting.
+
+    Incomplete bins are excluded. Observed rates are noisy counts/bin, not oracle rates.
+    Overlapping horizons are scored separately, as forecasts issued at different times.
+    """
+    rows, periods, methods = [], [], []
+    for path in sorted((run / "whatif").glob("decision-*/forecast.json")):
+        forecast = json.loads(path.read_text(encoding="utf-8"))
+        methods.append(forecast["method"])
+        model = forecast.get("model")
+        if model:
+            periods.append(model["period_s"])
+        for prediction in forecast["predictions"]:
+            start = t(forecast["cutoff"]) + timedelta(seconds=prediction["offset_s"])
+            width = prediction["duration_s"]
+            stop = start + timedelta(seconds=width)
+            if end is None or stop > end:
+                continue
+            actual = sum(start <= time < stop for time in created.values())
+            rows.append(
+                {
+                    "decision": path.parent.name,
+                    "cutoff": forecast["cutoff"],
+                    "method": forecast["method"],
+                    "start": start.isoformat(),
+                    "duration_s": width,
+                    "expected_count": prediction["expected_count"],
+                    "actual_count": actual,
+                    "estimated_rate": prediction["expected_count"] / width,
+                    "actual_rate": actual / width,
+                    "period_s": model["period_s"] if model else None,
+                }
+            )
+    errors = [row["estimated_rate"] - row["actual_rate"] for row in rows]
+    return {
+        "forecast_bins_scored": len(rows),
+        "forecast_rate_mae": statistics.mean(abs(e) for e in errors) if errors else None,
+        "forecast_rate_rmse": math.sqrt(statistics.mean(e * e for e in errors)) if errors else None,
+        "detected_period_mean_s": statistics.mean(periods) if periods else None,
+        "periodic_forecasts": methods.count("periodic"),
+        "rolling_forecasts": methods.count("rolling_average"),
+    }, rows
+
+
+def policy_label(result: dict) -> str:
+    """Keep the two twin forecasting methods separate in tables and plots."""
+    if result["policy"] == "twin":
+        return "twin/" + result.get("forecast_method", "rolling_average")
+    return result["policy"]
 
 
 def analyze(run: Path) -> dict:
@@ -142,7 +194,23 @@ def analyze(run: Path) -> dict:
             latency[rec["action"]].append(
                 (t(a["applied_at"]) - t(rec["state_time"])).total_seconds()
             )
+    forecast_summary, forecast_rows = forecast_metrics(run, created, end)
+    worker_seconds = sum(
+        len(a["allocated"]) * (b["time"] - a["time"]).total_seconds()
+        for a, b in zip(samples, samples[1:], strict=False)
+    )
+    queues = [len(state["queued_jobs"]) for state in states]
     return {
+        **forecast_summary,
+        "forecast_method": cfg.get("forecast", {}).get("method", "rolling_average"),
+        "allocated_worker_seconds": worker_seconds,
+        "response_mean_s": statistics.mean(response) if response else None,
+        "queue_mean": statistics.mean(queues) if queues else None,
+        "queue_max": max(queues) if queues else None,
+        "slo_violations": sum(r > cfg["deadline_s"] for r in response),
+        "unfinished_jobs": len(created.keys() - done.keys()),
+        "scaling_decisions": sum(r["action"] != "hold" for r in recs),
+        "_forecasts": forecast_rows,
         "run": run.name,
         "scenario": meta["scenario"],
         "policy": meta["policy"],
@@ -187,6 +255,18 @@ def analyze(run: Path) -> dict:
 
 
 ROWS = [
+    ("Arrival rate MAE (Jobs/s)", "forecast_rate_mae", 4),
+    ("Arrival rate RMSE (Jobs/s)", "forecast_rate_rmse", 4),
+    ("Detected period mean (s)", "detected_period_mean_s", 1),
+    ("Periodic forecasts", "periodic_forecasts", 0),
+    ("Rolling forecasts", "rolling_forecasts", 0),
+    ("Response mean (s)", "response_mean_s", 1),
+    ("Deadline violations (completed Jobs)", "slo_violations", 0),
+    ("Unfinished Jobs", "unfinished_jobs", 0),
+    ("Allocated worker-seconds", "allocated_worker_seconds", 1),
+    ("Queue mean (sampled)", "queue_mean", 2),
+    ("Queue max", "queue_max", 0),
+    ("Scaling decisions", "scaling_decisions", 0),
     ("Response median (s)", "response_median_s", 1), ("Response p95 (s)", "response_p95_s", 1),
     ("Waiting median (s)", "waiting_median_s", 1), ("Waiting p95 (s)", "waiting_p95_s", 1),
     ("Throughput (Jobs/min)", "throughput_per_min", 2), ("Within deadline (%)", "deadline_pct", 1),
@@ -204,9 +284,9 @@ def table(results: list[dict]) -> str:
     out = []
     groups = defaultdict(list)
     for r in results:
-        groups[(r["scenario"], r["policy"])].append(r)
+        groups[(r["scenario"], policy_label(r))].append(r)
     for scenario in sorted({s for s, _ in groups}):
-        policies = [p for p in ("twin", "threshold", "static") if (scenario, p) in groups]
+        policies = sorted(p for s, p in groups if s == scenario)
         reps = {p: len(groups[(scenario, p)]) for p in policies}
         out.append(f"\n### Scenario {scenario}\n")
         out.append("| Metric | " + " | ".join(f"{p} (n={reps[p]})" for p in policies) + " |")
@@ -242,8 +322,10 @@ def figures(results: list[dict], out: Path, seed: int) -> list[Path]:
 
     made = []
     for scenario in sorted({r["scenario"] for r in results}):
-        runs = {r["policy"]: r for r in results if r["scenario"] == scenario and r["seed"] == seed}
-        policies = [p for p in ("twin", "threshold", "static") if p in runs]
+        runs = {
+            policy_label(r): r for r in results if r["scenario"] == scenario and r["seed"] == seed
+        }
+        policies = sorted(runs)
         if not policies:
             continue
         system = " / ".join(sorted({runs[p]["system"] for p in policies}))
@@ -291,7 +373,7 @@ def figures(results: list[dict], out: Path, seed: int) -> list[Path]:
             [
                 v
                 for r in results
-                if r["scenario"] == scenario and r["policy"] == p
+                if r["scenario"] == scenario and policy_label(r) == p
                 for v in r["_response"]
             ]
             for p in policies
@@ -330,6 +412,18 @@ def main() -> None:
     results = [analyze(r) for r in runs]
     public = [{k: v for k, v in r.items() if not k.startswith("_")} for r in results]
     (out / "metrics.json").write_text(json.dumps(public, indent=2), encoding="utf-8")
+    forecast_rows = [
+        {
+            "run": r["run"],
+            "scenario": r["scenario"],
+            "seed": r["seed"],
+            "forecast_method": r["forecast_method"],
+            **row,
+        }
+        for r in results
+        for row in r["_forecasts"]
+    ]
+    (out / "forecast-rates.json").write_text(json.dumps(forecast_rows, indent=2), encoding="utf-8")
     md = table(results)
     decision = [d for r in results for d in r["twin_decision_s"]]
     if decision:

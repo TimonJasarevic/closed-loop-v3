@@ -42,7 +42,7 @@ These two rules come from the team and override convenience:
 **Out of scope** (do not build unless the human says so):
 
 - Response-time *prediction* (we predict slot usage; response times are only measured).
-- Statistical forecasting models beyond the rolling-window rate estimator in section 6.
+- Statistical forecasting models beyond rolling average and the observation-only periodic estimator explicitly requested on 2026-12-08.
 - Reinforcement learning (the professor advised against it).
 - Calibration changes (OpenDT's calibrator tunes a power model, and the FNS cluster has no power meters).
 - New dashboards or UIs. Reuse OpenDT's Grafana; the approval step is a command-line prompt.
@@ -210,6 +210,8 @@ New services live in `services/<name>/` with their own Dockerfile and `tests/`. 
 The decision service keeps the latest state in memory and updates it on every `dc.state` and event message. It does **not** re-run OpenDC on each update; simulations run only on the decision cadence.
 
 ### 6.3 Workload estimator (`libs/common/odt_common/whatif/estimator.py`)
+
+The 2026-12-08 extension adds `forecast.method: periodic` with automatic FFT detection from past runtime arrivals, nonnegative harmonic fitting, NHPP thinning and rolling fallback. Rolling average remains the default. See [periodic forecasting](docs/PERIODIC_FORECASTING.md) for design, limits and matched experiment commands. No workload generator or Kafka contract changes.
 
 - Arrival rate λ = Jobs created in the last `window_s` (default 300 s) ÷ `window_s`. Example: 54 Jobs in 300 s gives λ = 0.18 Jobs/s, so about 108 Jobs expected in the next 600 s.
 - Generate Poisson arrivals at rate λ over `horizon_s` (default 600 s) with a **fixed seed per decision**. Use the **same sampled arrivals for every candidate**.

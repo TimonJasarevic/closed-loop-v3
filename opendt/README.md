@@ -90,6 +90,8 @@ Run `make help` for the complete list.
 | [calibrator](services/calibrator/README.md) | Calibrates topology parameters |
 | [api](services/api/README.md) | REST API for data queries |
 
+[Automatic periodic forecasting and matched experiment commands](docs/PERIODIC_FORECASTING.md).
+
 ### Research
 
 | Document | Description |

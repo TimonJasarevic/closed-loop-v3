@@ -6,6 +6,7 @@ difference, or a state older than `freshness_s`, it skips the decision. Every cy
 is published on ctl.recommendation with the check's counts: the state accuracy metric.
 """
 
+import json
 import logging
 import time
 from collections import deque
@@ -27,7 +28,8 @@ from odt_common.models.control import (
 )
 from odt_common.odc_runner import OpenDCRunner
 from odt_common.service import Out
-from odt_common.whatif import JobProfile, arrival_rate, evaluate, job_profile, sample_arrivals
+from odt_common.whatif import JobProfile, evaluate, job_profile
+from odt_common.whatif.forecast import forecast_arrivals
 
 from decision.policies import Choice, ThresholdRule, candidates, plural, twin_choice
 
@@ -70,6 +72,12 @@ class Decision:
         if topic == "state":
             self.state = ClusterState.model_validate(value)
             self.first_state = self.first_state or self.state.time
+            retention = self.cfg.window_s
+            if self.cfg.forecast.method == "periodic":
+                retention = max(retention, self.cfg.forecast.history_s + self.cfg.forecast.bin_s)
+            cutoff = self.state.time - timedelta(seconds=retention)
+            # Timestamp filtering works even when event messages arrive out of order.
+            self.created = deque(t for t in self.created if t >= cutoff)
             slots = self.state.slots()
             busy = sum(w.busy for w in self.state.accepting_workers())
             self.threshold.observe(self.state.time, busy / slots if slots else 1.0)
@@ -80,10 +88,6 @@ class Decision:
             event = JobEvent.model_validate(value)
             if event.event == "job_created":
                 self.created.append(event.time)
-                while self.created and self.created[0] < event.time - timedelta(
-                    seconds=self.cfg.window_s
-                ):
-                    self.created.popleft()
         elif topic == "workload" and value.get("message_type") == "task":
             self.completed.append(Task(**value["task"]))
         elif topic == "action":
@@ -190,17 +194,29 @@ class Decision:
         cfg = self.cfg
         default = JobProfile(cfg.default_job_s, cfg.core_speed_mhz)
         profile = job_profile(list(self.completed), default, cfg.profile_jobs)
-        rate = arrival_rate(self.created, self.state.time, cfg.window_s)
-        arrivals = sample_arrivals(
-            rate, cfg.horizon_s, cfg.seed + self.number
-        )  # fixed per decision
+        forecast = forecast_arrivals(
+            self.created,
+            self.first_state,
+            self.state.time,
+            cfg.forecast,
+            cfg.window_s,
+            cfg.horizon_s,
+            cfg.seed + self.number,
+        )
+        arrivals = forecast.arrivals  # same sample for every candidate
+        decision_dir = self.work_dir / f"decision-{self.number + 1:04d}"
+        decision_dir.mkdir(parents=True, exist_ok=True)
+        (decision_dir / "forecast.json").write_text(
+            json.dumps(forecast.diagnostics, indent=2), encoding="utf-8"
+        )
+        logger.info("Arrival forecast: %s", json.dumps(forecast.diagnostics))
         options = candidates(workers, cfg)
         started = time.monotonic()
         try:
             predictions = evaluate(
                 self.state, arrivals, profile, options,
                 slots_per_worker=cfg.slots_per_worker, horizon_s=cfg.horizon_s, runner=self.runner,
-                work_dir=self.work_dir / f"decision-{self.number + 1:04d}",
+                work_dir=decision_dir,
                 idle_w=cfg.idle_power_w, max_w=cfg.max_power_w,
                 boot_delay_s=cfg.boot_delay_s, current_workers=workers,
             )  # fmt: skip
@@ -213,7 +229,7 @@ class Decision:
             )
         seconds = time.monotonic() - started
         self.decision_seconds.append((self.state.demand(), seconds))
-        logger.info(f"What-if: {len(arrivals)} arrivals at {rate:.3f}/s, {seconds:.1f} s")
+        logger.info(f"What-if: {len(arrivals)} arrivals, {seconds:.1f} s")
         choice = twin_choice(predictions, workers, cfg)
         decided = now + timedelta(seconds=seconds) if self.realtime else now
         contract = {"keep", "add", "remove"}  # add2/remove2 are only in the log and the reason

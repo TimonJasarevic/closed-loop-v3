@@ -1,8 +1,12 @@
 # Handoff
 
-Last updated: 2026-12-04 evening. Replace this status; do not append a diary. Today's changes in one page: [`changes/2026-12-04.md`](changes/2026-12-04.md). Re-planning (decisions D1–D11, roles): [`decisions/2026-12-04-replanning.md`](decisions/2026-12-04-replanning.md), `OWNERS.md`. Not recorded yet: the outcome of the supervisor demo.
+Last updated: 2026-12-08. Periodic forecasting is implemented and locally verified; no new experiments or infrastructure runs were executed. See [the reproduction guide](PERIODIC_FORECASTING.md). The live-run evidence below remains historical (2026-12-04). Historical December 4 changes: [`changes/2026-12-04.md`](changes/2026-12-04.md). Re-planning (decisions D1–D11, roles): [`decisions/2026-12-04-replanning.md`](decisions/2026-12-04-replanning.md), `OWNERS.md`. Not recorded yet: the outcome of the supervisor demo.
 
 ## Current state
+
+Automatic observation-only periodic forecasting is available under `closed_loop.forecast.method: periodic`; rolling average remains the default and exact fallback. FFT detection, constrained sinusoidal fitting, independent historical holdout fitting and NHPP thinning are modular in `whatif/periodic.py` and `whatif/forecast.py`. Decision retains sufficient past events and writes per-decision diagnostics without changing Kafka contracts. Existing scenario runner and analysis scripts now select/compare forecasting methods. The workload generator is unchanged.
+
+Verification on Linux/Python 3.12 with repository-pinned dependencies: 127 shared-library tests, 20 decision, 6 sampler, 8 actuator and 1 recorder test passed (162 total), including two small actual OpenDC integration checks. Ruff passed on changed Python files. The bundled Linux OpenDC launcher needed execute permission; its content is unchanged. Review identified and resolved leakage within historical validation: the validation frequency now comes only from the training prefix. Test environment: `/tmp/opendt-periodic-venv`; no full experiments, Kubernetes workloads, deployment or benchmarks ran. User-run matched scenario/seed commands, metrics definitions and model limits are in [PERIODIC_FORECASTING.md](PERIODIC_FORECASTING.md).
 
 The full closed loop **runs live on a local Kubernetes cluster** (kind) that runs FNS's own application, observer and scheduler: the twin scaled out and back in by itself, every action confirmed. It has **not** run on the course machines (FNS cluster not provisioned).
 

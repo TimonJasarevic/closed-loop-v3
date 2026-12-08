@@ -162,6 +162,25 @@ class SamplerConfig(Strict):
     replay_speed: float = Field(default=1.0, description="1 = real time, -1 = as fast as possible")
 
 
+class ForecastConfig(Strict):
+    """Observation-only arrival forecasting; no workload-generator parameters."""
+
+    method: Literal["rolling_average", "periodic"] = "rolling_average"
+    history_s: int = Field(default=3600, gt=0)
+    bin_s: int = Field(default=10, gt=0)
+    min_cycles: int = Field(default=3, ge=3)
+    min_bins: int = Field(default=24, ge=12)
+    significance: float = Field(default=0.01, gt=0, lt=1)
+    min_r_squared: float = Field(default=0.15, gt=0, lt=1)
+    min_validation_gain: float = Field(default=0.05, ge=0, lt=1)
+
+    @model_validator(mode="after")
+    def history_covers_bins(self) -> "ForecastConfig":
+        if self.history_s < self.bin_s * self.min_bins:
+            raise ValueError("forecast history_s must cover min_bins complete bins")
+        return self
+
+
 class ClosedLoopConfig(Strict):
     """The closed loop on the FNS cluster (CLAUDE.md, section 8); absent in the in-silico config."""
 
@@ -178,6 +197,7 @@ class ClosedLoopConfig(Strict):
     decision_period_s: int = Field(default=90, description="Twin policy cadence", gt=0)
     horizon_s: int = Field(default=600, description="What-if horizon", gt=0)
     window_s: int = Field(default=300, description="Arrival-rate window", gt=0)
+    forecast: ForecastConfig = Field(default_factory=ForecastConfig)
     warmup_s: int = Field(default=600, description="Policies only observe at first", ge=0)
     state_period_s: float = Field(default=5, description="dc.state every this often", gt=0)
     heartbeat_lag_s: int = Field(default=120, description="Heartbeats this far behind", ge=0)

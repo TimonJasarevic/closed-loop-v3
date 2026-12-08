@@ -54,6 +54,11 @@ def main() -> None:
     p.add_argument("--scenario", choices=("A", "B"), default="A")
     p.add_argument("--policy", choices=("twin", "threshold", "static"), default="twin")
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument(
+        "--forecast-method",
+        choices=("rolling_average", "periodic"),
+        help="override closed_loop.forecast.method; applies to twin policy",
+    )
     p.add_argument("--config", default=str(REPO / "config/closed-loop.yaml"))
     p.add_argument("--runs-dir", default=str(REPO / "runs"))
     p.add_argument("--period", type=float, default=600)
@@ -70,10 +75,14 @@ def main() -> None:
     update = {"policy": args.policy, "seed": args.seed, "actuator_mode": "auto"}
     if args.warmup is not None:
         update["warmup_s"] = args.warmup
+    if args.forecast_method:
+        update["forecast"] = config.closed_loop.forecast.model_copy(
+            update={"method": args.forecast_method}
+        )
     cfg = config.closed_loop.model_copy(update=update)
     config = config.model_copy(update={"closed_loop": cfg})
     offsets, duration = arrivals(args)
-    run_id = f"test-{args.scenario}-{args.policy}-s{args.seed}-{datetime.now(UTC):%Y%m%dT%H%M%S}"
+    run_id = f"test-{args.scenario}-{args.policy}-{cfg.forecast.method}-s{args.seed}-{datetime.now(UTC):%Y%m%dT%H%M%S}"
     run_dir = Path(args.runs_dir) / run_id
 
     sim = SimulatedCluster(
